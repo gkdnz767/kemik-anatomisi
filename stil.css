@@ -108,10 +108,11 @@ main { flex: 1; display: flex; min-height: 0; }
 .figur svg.buyuk { cursor: grab; }
 .figur svg.tutuldu { cursor: grabbing; }
 .ipucu-gorsel { float: right; font-weight: 400; font-size: 11px; color: var(--soluk); }
-.ortu { fill: #fff; stroke: #d6d0c4; stroke-width: 1.5; cursor: pointer; }
-.ortu:hover { fill: #fff7ed; }
+/* Gizli etiket: yazısı görselden silinmiş; kutu görünmez, yalnız tıklama alanı */
+.ortu { fill: transparent; stroke: none; cursor: pointer; pointer-events: all; }
+.ortu:hover { fill: rgba(234, 88, 12, 0.08); stroke: #ea580c; stroke-width: 2; stroke-dasharray: 6 4; }
 .vurgu { fill: none; stroke: #c2410c; stroke-width: 4; }
-.soru-kutu { fill: #fff7ed; stroke: #ea580c; stroke-width: 4; }
+.soru-kutu { fill: rgba(234, 88, 12, 0.10); stroke: #ea580c; stroke-width: 4; }
 .soru-kutu.acik { fill: none; stroke: #15803d; }
 .soru-isareti { font-weight: 700; fill: #c2410c; text-anchor: middle; dominant-baseline: central; pointer-events: none; }
 

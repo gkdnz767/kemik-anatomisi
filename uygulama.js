@@ -15,16 +15,51 @@ let seciliYapi = null;
 let acilanlar = new Set(); // İncele modunda gizliyken tıklanıp açılan etiketler
 
 // ---------- cevap kontrolü ----------
-// Kurallar: harfi harfine (slayttaki yazım); yalnız büyük/küçük harf serbest ve "proc." = "processus".
+// Kurallar (2026-12-07): büyük/küçük harf, noktalama ve kelime sırası serbest; "proc." = "processus";
+// 1 harflik yazım hatası (eksik, fazla, yanlış ya da yer değiştirmiş harf) doğru sayılır.
+// Sayı ve Romen rakamı içeren kelimeler (C1, costa II) birebir tutmalı: tek harf farkı başka yapıdır.
 function normalize(s) {
   return s.replace(/İ/g, "i").toLowerCase()
     .replace(/\bproc\.\s*/g, "processus ")
-    .replace(/\s*,\s*/g, ", ")
+    .replace(/[.,;:()]/g, " ")
     .replace(/\s+/g, " ").trim();
 }
+function harfFarki(a, b) {  // Damerau–Levenshtein (yan yana yer değiştirme 1 sayılır)
+  const d = Array.from({ length: a.length + 1 }, (_, i) => [i, ...Array(b.length).fill(0)]);
+  for (let j = 1; j <= b.length; j++) d[0][j] = j;
+  for (let i = 1; i <= a.length; i++) for (let j = 1; j <= b.length; j++) {
+    const m = a[i - 1] === b[j - 1] ? 0 : 1;
+    d[i][j] = Math.min(d[i - 1][j] + 1, d[i][j - 1] + 1, d[i - 1][j - 1] + m);
+    if (i > 1 && j > 1 && a[i - 1] === b[j - 2] && a[i - 2] === b[j - 1]) d[i][j] = Math.min(d[i][j], d[i - 2][j - 2] + 1);
+  }
+  return d[a.length][b.length];
+}
+function siralamalar(a) {
+  if (a.length <= 1) return [a];
+  return a.flatMap((x, i) => siralamalar([...a.slice(0, i), ...a.slice(i + 1)]).map((r) => [x, ...r]));
+}
+const sayiliKelime = (w) => /\d/.test(w) || /^[ivxl]+$/.test(w);
+// 0: birebir aynı, 1: küçük fark (sıra ya da 1 harf) ile doğru, null: yanlış
+function karsilastir(cevap, dogru) {
+  const c = normalize(cevap), d = normalize(dogru);
+  if (!c) return null;
+  if (c === d) return 0;
+  const ck = c.split(" "), dk = d.split(" ");
+  const sayili = (k) => k.filter(sayiliKelime).sort().join(" ");
+  if (sayili(ck) !== sayili(dk)) return null;
+  let en = harfFarki(c, d);
+  if (en > 1 && ck.length === dk.length && ck.length <= 6) {
+    for (const s of siralamalar(ck)) {
+      en = Math.min(en, harfFarki(s.join(" "), d));
+      if (en <= 1) break;
+    }
+  }
+  return en <= 1 ? 1 : null;
+}
+// { ok, tam } — tam: yazılan, doğru adlardan biriyle birebir aynı mı
 function dogruMu(cevap, y, ek = []) {
-  const c = normalize(cevap);
-  return [y.latin, ...y.alt, ...ek].some((a) => normalize(a) === c);
+  const sonuclar = [y.latin, ...y.alt, ...ek].map((a) => karsilastir(cevap, a));
+  return { ok: sonuclar.some((r) => r !== null), tam: sonuclar.includes(0) };
 }
 const yapi = (id, k = kemik) => k.yapilar.find((s) => s.id === id);
 
@@ -153,6 +188,16 @@ function kaydirmaEkle(svg, f) {
 // Etiket kutuları, yazının dışında az boşluk kalacak şekilde biraz içeri alınır
 const KUCULT = 4;
 
+// Gizli etiket varsa yazıları silinmiş görsel kullanılır (kaynak/yazisiz_hazirla.py üretir);
+// açık olması gereken etiketler asıl görselden kesilip üstüne konur. Beyaz örtü kutusu yok.
+const yazisizGorsel = (f) => f.gorsel.replace(/\.jpg$/i, "_yazisiz.jpg");
+let klipSayac = 0;
+function yaziyiGoster(svg, f, [x, y, w, h], ebeveyn = svg) {
+  const id = "klip" + (++klipSayac);
+  const defs = svg.querySelector("defs") || el("defs", {}, svg);
+  el("rect", { x: x - 4, y: y - 4, width: w + 8, height: h + 8 }, el("clipPath", { id }, defs));
+  el("image", { href: f.gorsel, x: 0, y: 0, width: f.en, height: f.boy, "clip-path": `url(#${id})` }, ebeveyn);
+}
 function figuruCiz(f, ayar) {
   const sahne = $("sahne");
   sahne.innerHTML = "";
@@ -161,7 +206,8 @@ function figuruCiz(f, ayar) {
   kutu.innerHTML = `<h2>${f.baslik} <span>· ${f.kaynak}</span>
     <small class="ipucu-gorsel">tekerlek: yakınlaştır · sürükle: kaydır · çift tık: tüm görsel</small></h2>`;
   const svg = el("svg", { viewBox: `0 0 ${f.en} ${f.boy}`, preserveAspectRatio: "xMidYMid meet" });
-  el("image", { href: f.gorsel, x: 0, y: 0, width: f.en, height: f.boy }, svg);
+  const gizliVar = f.etiketler.some((e, i) => ayar.gizle(e, i));
+  el("image", { href: gizliVar ? yazisizGorsel(f) : f.gorsel, x: 0, y: 0, width: f.en, height: f.boy }, svg);
   kaydirmaEkle(svg, f);
   if (ayar.soru !== undefined && $("yakinlastir").checked) {
     yakinlastir(svg, f, f.etiketler[ayar.soru].kutu, !ayar.acik);
@@ -173,6 +219,7 @@ function figuruCiz(f, ayar) {
     const soru = ayar.soru === i;
     const gizli = ayar.gizle(e, i);
     if (soru) {
+      if (ayar.acik) yaziyiGoster(svg, f, e.kutu);
       el("rect", { x, y, width: w, height: h, rx: 5, class: ayar.acik ? "soru-kutu acik" : "soru-kutu" }, svg);
       if (!ayar.acik) {
         const t = el("text", { x: x + w / 2, y: y + h / 2, class: "soru-isareti",
@@ -180,10 +227,13 @@ function figuruCiz(f, ayar) {
         t.textContent = "?";
       }
     } else if (gizli) {
-      const r = el("rect", { x, y, width: w, height: h, rx: 4, class: "ortu" }, svg);
-      if (ayar.tikla) r.onclick = () => { if (!svg._suruklendi) ayar.tikla(e, i); };
-    } else if (e.s === seciliYapi) {
-      el("rect", { x, y, width: w, height: h, rx: 6, class: "vurgu" }, svg);
+      if (ayar.tikla) {  // görünmez tıklama alanı; üstüne gelince ince çerçeve belirir
+        const r = el("rect", { x, y, width: w, height: h, rx: 4, class: "ortu" }, svg);
+        r.onclick = () => { if (!svg._suruklendi) ayar.tikla(e, i); };
+      }
+    } else {
+      if (gizliVar) yaziyiGoster(svg, f, e.kutu);
+      if (e.s === seciliYapi) el("rect", { x, y, width: w, height: h, rx: 6, class: "vurgu" }, svg);
     }
   });
   kutu.appendChild(svg);
@@ -301,7 +351,7 @@ function kontrolEt(e) {
   const y = yapi(simdiki.s, simdiki.k);
   const ek = simdiki.k.figurler[simdiki.fi].etiketler[simdiki.ei].ek || [];
   const yazilan = $("cevap").value;
-  const ok = dogruMu(yazilan, y, ek);
+  const { ok, tam } = dogruMu(yazilan, y, ek);
   cevaplandi = true;
   if (ok) dogruSay++;
   else { yanlisSay++; tekrarlar.push(simdiki); }
@@ -309,11 +359,11 @@ function kontrolEt(e) {
   const r = $("sonuc");
   r.className = ok ? "dogru" : "yanlis";
   r.innerHTML = `<b class="baslik">${ok ? "✓ Doğru" : "✗ Yanlış – diğer sorular bitince tekrar sorulacak"}</b>
-    ${ok ? "" : `Senin cevabın: <i></i><br>`}
+    ${ok && tam ? "" : `${ok ? "Küçük bir farkla doğru sayıldı. Senin yazdığın" : "Senin cevabın"}: <i></i><br>`}
     <span class="latin">${y.latin}</span> <span class="tr">– ${y.tr}</span>
     ${ek.length ? `<br><small>Bu etikette ayrıca doğru sayılan: <i>${ek.join("; ")}</i></small>` : ""}
     <p>${y.info}</p>`;
-  if (!ok) r.querySelector("i").textContent = yazilan || "(boş)";
+  if (!(ok && tam)) r.querySelector("i").textContent = yazilan || "(boş)";
   r.hidden = false;
   $("cevap").disabled = true;
   $("sonraki").hidden = false;
@@ -520,6 +570,7 @@ function bulBitir(dogru, neresi) {
       el("circle", { cx: hx, cy: hy, r: BUL_TOLERANS * L, class: "kabul-alani" }, bul.isaretler);
       el("circle", { cx: hx, cy: hy, r: isaretR, class: "hedef-goster" }, bul.isaretler);
     }
+    yaziyiGoster(bul.svg, f, e.kutu, bul.isaretler);
     let [x, yy, w, h] = e.kutu;
     const k = Math.min(KUCULT, w / 4, h / 4);
     el("rect", { x: x + k, y: yy + k, width: w - 2 * k, height: h - 2 * k, rx: 4, class: "acilan-kutu" }, bul.isaretler);
