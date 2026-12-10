@@ -19,7 +19,7 @@ let acilanlar = new Set(); // İncele modunda gizliyken tıklanıp açılan etik
 // 1 harflik yazım hatası (eksik, fazla, yanlış ya da yer değiştirmiş harf) doğru sayılır.
 // Sayı ve Romen rakamı içeren kelimeler (C1, costa II) birebir tutmalı: tek harf farkı başka yapıdır.
 function normalize(s) {
-  return s.replace(/İ/g, "i").toLowerCase()
+  return s.replace(/[İı]/g, "i").toLowerCase()  // Türkçe klavyedeki noktasız ı da i sayılır
     .replace(/\bproc\.\s*/g, "processus ")
     .replace(/[.,;:()]/g, " ")
     .replace(/\s+/g, " ").trim();
@@ -283,23 +283,37 @@ function listeyiDoldur() {
 }
 
 // ---------- test ----------
-// yanlış cevaplanan sorular "tekrarlar"a alınır; ana sorular bitince karıştırılıp yeniden sorulur
-let kuyruk = [], tekrarlar = [], tur = 1, dogruSay = 0, yanlisSay = 0, simdiki = null, cevaplandi = false;
+// yanlış cevaplanan sorular "tekrarlar"a alınır; ana sorular bitince karıştırılıp yeniden sorulur.
+// Her kapsam (seçili kemik / bölge / tüm kemikler) için test durumu ayrı saklanır (testKayit): mod, kemik
+// ya da kapsam değişip geri dönülünce test kaldığı yerden sürer. Yalnız "Testi baştan başlat" sıfırlar.
+let t = null;  // etkin test: { kuyruk, tekrarlar, tur, dogru, yanlis, simdiki, cevaplandi }
+const testKayit = new Map();
 
 function karistir(a) {
   for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; }
   return a;
 }
+function kapsamKemikleri(kapsam) {
+  return kemikler.filter((k) =>
+    kapsam === "hepsi" || (kapsam === "bolge" ? k.bolge === kemik.bolge : k === kemik));
+}
+function kapsamAnahtari(kapsam) {
+  return kapsam === "hepsi" ? "hepsi" : kapsam === "bolge" ? "bolge:" + kemik.bolge : "kemik:" + kemik.id;
+}
+// Testi baştan başlatır (bu kapsamın kayıtlı durumu silinir)
 function testiBaslat() {
   const kapsam = $("kapsam").value;
-  const secilen = kemikler.filter((k) =>
-    kapsam === "hepsi" || (kapsam === "bolge" ? k.bolge === kemik.bolge : k === kemik));
-  kuyruk = karistir(secilen.flatMap((k) =>
-    k.figurler.flatMap((f, fi) => f.etiketler.map((e, ei) => ({ k, fi, ei, s: e.s })))));
-  tekrarlar = [];
-  tur = 1;
-  dogruSay = yanlisSay = 0;
+  t = { kuyruk: karistir(kapsamKemikleri(kapsam).flatMap((k) =>
+          k.figurler.flatMap((f, fi) => f.etiketler.map((e, ei) => ({ k, fi, ei, s: e.s }))))),
+        tekrarlar: [], tur: 1, dogru: 0, yanlis: 0, simdiki: null, cevaplandi: false };
+  testKayit.set(kapsamAnahtari(kapsam), t);
   soruSor();
+}
+// Bu kapsamda yarım kalmış test varsa kaldığı sorudan sürdürür, yoksa yenisini başlatır
+function testeDevam() {
+  t = testKayit.get(kapsamAnahtari($("kapsam").value));
+  if (!t) return testiBaslat();
+  if (t.simdiki && !t.cevaplandi) soruyuGoster(); else soruSor();
 }
 // Skor kartı: doğru / yanlış / kalan çipleri ve ilerleme çubuğu
 function skorKartiYaz(el, tur, d, y, kalan, tekrar) {
@@ -314,24 +328,27 @@ function skorKartiYaz(el, tur, d, y, kalan, tekrar) {
     `<div class="ilerleme" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${yuzde}"><span style="width:${yuzde}%"></span></div>`;
 }
 function skoruYaz() {
-  skorKartiYaz($("skor"), tur, dogruSay, yanlisSay, kuyruk.length, tekrarlar.length);
+  skorKartiYaz($("skor"), t.tur, t.dogru, t.yanlis, t.kuyruk.length, t.tekrarlar.length);
 }
 function testCiz(acik) {
-  figuruCiz(simdiki.k.figurler[simdiki.fi], { soru: simdiki.ei, acik, gizle: () => true });
+  figuruCiz(t.simdiki.k.figurler[t.simdiki.fi], { soru: t.simdiki.ei, acik, gizle: () => true });
 }
 function soruSor() {
-  cevaplandi = false;
+  if (!t.kuyruk.length && t.tekrarlar.length) {  // ana sorular bitti: yanlışlar sırayla tekrar
+    t.kuyruk = karistir(t.tekrarlar);
+    t.tekrarlar = [];
+    t.tur++;
+  }
+  t.simdiki = t.kuyruk.length ? t.kuyruk.shift() : null;
+  t.cevaplandi = false;
+  soruyuGoster();
+}
+function soruyuGoster() {
   $("sonuc").hidden = true;
   $("sonraki").hidden = true;
   $("cevap").value = "";
   $("cevap").disabled = false;
-  if (!kuyruk.length && tekrarlar.length) {  // ana sorular bitti: yanlışlar sırayla tekrar
-    kuyruk = karistir(tekrarlar);
-    tekrarlar = [];
-    tur++;
-  }
-  if (!kuyruk.length) {
-    simdiki = null;
+  if (!t.simdiki) {
     $("soruMetni").textContent = "Test bitti! Bütün soruları doğru cevapladın.";
     $("cevapForm").hidden = true;
     skoruYaz();
@@ -339,22 +356,23 @@ function soruSor() {
     return;
   }
   $("cevapForm").hidden = false;
-  simdiki = kuyruk.shift();
-  $("soruMetni").innerHTML = `<span class="soru-kemik">${simdiki.k.latin} (${simdiki.k.tr})</span><br>Turuncu kutudaki etiketin Latince adı nedir?`;
+  const s = t.simdiki;
+  $("soruMetni").innerHTML = `<span class="soru-kemik">${s.k.latin} (${s.k.tr})</span><br>Turuncu kutudaki etiketin Latince adı nedir?`;
   skoruYaz();
   testCiz(false);
   $("cevap").focus();
 }
 function kontrolEt(e) {
   e.preventDefault();
-  if (cevaplandi || !simdiki) return;
+  if (!t || t.cevaplandi || !t.simdiki) return;
+  const simdiki = t.simdiki;
   const y = yapi(simdiki.s, simdiki.k);
   const ek = simdiki.k.figurler[simdiki.fi].etiketler[simdiki.ei].ek || [];
   const yazilan = $("cevap").value;
   const { ok, tam } = dogruMu(yazilan, y, ek);
-  cevaplandi = true;
-  if (ok) dogruSay++;
-  else { yanlisSay++; tekrarlar.push(simdiki); }
+  t.cevaplandi = true;
+  if (ok) t.dogru++;
+  else { t.yanlis++; t.tekrarlar.push(simdiki); }
   istatistikEkle(simdiki.k, "yaz", ok);
   const r = $("sonuc");
   r.className = ok ? "dogru" : "yanlis";
@@ -382,10 +400,9 @@ function modDegistir(yeni) {
   $("testPanel").hidden = mod !== "test";
   $("bulPanel").hidden = mod !== "bul";
   $("figurler").hidden = mod !== "incele";
-  simdiki = null;
-  bul.simdiki = null;
-  if (mod === "test") testiBaslat();
-  else if (mod === "bul") bulBaslat();
+  clearTimeout(bulBekleyen); bulBekleyen = null;
+  if (mod === "test") testeDevam();
+  else if (mod === "bul") bulaDevam();
   else { figurDugmeleri(); listeyiDoldur(); inceleCiz(); }
 }
 
@@ -397,7 +414,13 @@ function modDegistir(yeni) {
 // (ör. linea aspera = iki labium) parçaya dokunmak da doğrudur.
 // Bölgesi henüz hazırlanmamış figürlerde eski yöntem kullanılır: etiketin gösterdiği noktaya uzaklık.
 // İki deneme hakkı var; ikincisi de yanlışsa doğru yer gösterilir, soru sona bırakılır.
-const bul = { kuyruk: [], tekrarlar: [], tur: 1, dogru: 0, yanlis: 0, simdiki: null, hak: 2, bitti: false, svg: null };
+// Test durumu her kapsam için ayrı saklanır (bulKayit); mod ya da kemik değişip dönülünce kaldığı yerden sürer.
+let bul = null;
+const bulKayit = new Map();
+// Tek tık, çift tık olmadığı anlaşılınca (CIFT_TIK_MS sonra) değerlendirilir: çift tık / çift dokunuş
+// görünümü sıfırlar ve deneme sayılmaz.
+const CIFT_TIK_MS = 300;
+let bulBekleyen = null;
 // Bölge sınırının dışında doğru sayılan pay (görselin uzun kenarına oranla; parmak ucu kadar)
 const BUL_SINIR_PAYI = 0.01;
 // Eski yöntem (bölgesi olmayan figürler): sorulan yapının noktasına BUL_TOLERANS kadar yakın her
@@ -477,52 +500,78 @@ function bulSorulari(k) {
   });
   return sorular;
 }
-function bulBaslat() {
-  const kapsam = $("bulKapsam").value;
-  const secilen = kemikler.filter((k) =>
-    kapsam === "hepsi" || (kapsam === "bolge" ? k.bolge === kemik.bolge : k === kemik));
-  bul.kuyruk = karistir(secilen.flatMap(bulSorulari));
-  bul.tekrarlar = []; bul.tur = 1; bul.dogru = bul.yanlis = 0;
+function bulNotYaz(kapsam) {
+  const secilen = kapsamKemikleri(kapsam);
   const hazir = secilen.filter((k) => bulSorulari(k).length).map((k) => k.latin);
   const eksik = secilen.filter((k) => !bulSorulari(k).length).map((k) => k.latin);
   $("bulNot").textContent = eksik.length
     ? `Şimdilik yalnız şu kemiklerin noktaları hazır: ${hazir.join(", ") || "yok"}.` : "";
+}
+// Testi baştan başlatır (bu kapsamın kayıtlı durumu silinir)
+function bulBaslat() {
+  const kapsam = $("bulKapsam").value;
+  bul = { kuyruk: karistir(kapsamKemikleri(kapsam).flatMap(bulSorulari)), tekrarlar: [], tur: 1,
+          dogru: 0, yanlis: 0, simdiki: null, hak: 2, bitti: false, svg: null, isaretler: null };
+  bulKayit.set(kapsamAnahtari(kapsam), bul);
+  bulNotYaz(kapsam);
   bulSor();
+}
+// Bu kapsamda yarım kalmış test varsa kaldığı sorudan sürdürür, yoksa yenisini başlatır
+function bulaDevam() {
+  const kapsam = $("bulKapsam").value;
+  bul = bulKayit.get(kapsamAnahtari(kapsam));
+  if (!bul) return bulBaslat();
+  bulNotYaz(kapsam);
+  if (bul.simdiki && !bul.bitti) bulSoruyuGoster(); else bulSor();
 }
 function bulSkorYaz() {
   skorKartiYaz($("bulSkor"), bul.tur, bul.dogru, bul.yanlis, bul.kuyruk.length, bul.tekrarlar.length);
 }
 function bulSor() {
-  $("bulSonuc").hidden = true;
-  $("bulSonraki").hidden = true;
   if (!bul.kuyruk.length && bul.tekrarlar.length) {
     bul.kuyruk = karistir(bul.tekrarlar); bul.tekrarlar = []; bul.tur++;
   }
-  if (!bul.kuyruk.length) {
-    bul.simdiki = null;
+  bul.simdiki = bul.kuyruk.length ? bul.kuyruk.shift() : null;
+  bul.hak = 2; bul.bitti = false;
+  bulSoruyuGoster();
+}
+function bulSoruyuGoster() {
+  clearTimeout(bulBekleyen); bulBekleyen = null;
+  $("bulSonuc").hidden = true;
+  $("bulSonraki").hidden = true;
+  if (!bul.simdiki) {
     $("bulSoru").innerHTML = "<b>Test bitti!</b> Bütün yapıları buldun.";
     $("bulHak").textContent = "";
     $("sahne").innerHTML = "";
     bulSkorYaz();
     return;
   }
-  bul.simdiki = bul.kuyruk.shift();
-  bul.hak = 2; bul.bitti = false;
   const y = yapi(bul.simdiki.s, bul.simdiki.k);
   $("bulSoru").innerHTML = `<span class="soru-kemik">${bul.simdiki.k.latin} (${bul.simdiki.k.tr})</span>
     <p class="bul-ad">Bul: <i>${y.latin}</i></p>`;
-  $("bulHak").textContent = "Kemik üzerinde bu yapının yerine dokun. 2 deneme hakkın var.";
+  $("bulHak").textContent = bul.hak === 2
+    ? "Kemik üzerinde bu yapının yerine dokun. 2 deneme hakkın var."
+    : "Kemik üzerinde bu yapının yerine dokun. 1 hakkın kaldı.";
   bulSkorYaz();
   const f = bul.simdiki.k.figurler[bul.simdiki.fi];
   figuruCiz(f, { gizle: () => true });
   bul.svg = document.querySelector("#sahne svg");
   bul.isaretler = el("g", { class: "bul-isaretler" }, bul.svg);
-  bul.svg.addEventListener("click", bulDokun);
+  bul.svg.addEventListener("click", bulTik);
 }
-function bulDokun(ev) {
+function bulTik(ev) {
   if (!bul.simdiki || bul.bitti || bul.svg._suruklendi) return;
-  const svg = bul.svg, f = bul.simdiki.k.figurler[bul.simdiki.fi];
+  // çift tıkın ikinci tıkı: bekleyen dokunuş iptal edilir, görünüm sıfırlanır (dblclick / çift dokunuş)
+  if (bulBekleyen || ev.detail > 1) { clearTimeout(bulBekleyen); bulBekleyen = null; return; }
+  const svg = bul.svg, durum = bul, soru = bul.simdiki;
   const p = new DOMPoint(ev.clientX, ev.clientY).matrixTransform(svg.getScreenCTM().inverse());
+  bulBekleyen = setTimeout(() => {
+    bulBekleyen = null;
+    if (bul === durum && bul.simdiki === soru && !bul.bitti && mod === "bul") bulDokun(p);
+  }, CIFT_TIK_MS);
+}
+function bulDokun(p) {
+  const f = bul.simdiki.k.figurler[bul.simdiki.fi];
   const { dogru, neresi: nid } = f.bolgeler
     ? bolgeyleDegerlendir(f, bul.simdiki.s, p.x, p.y)
     : noktayaGoreDegerlendir(f, bul.simdiki.s, p.x, p.y);
@@ -588,7 +637,7 @@ function bulBitir(dogru, neresi) {
   bulSkorYaz();
 }
 $("modBul").onclick = () => modDegistir("bul");
-$("bulKapsam").onchange = bulBaslat;
+$("bulKapsam").onchange = bulaDevam;
 $("bulSonraki").onclick = bulSor;
 $("bulYeni").onclick = bulBaslat;
 
@@ -744,7 +793,7 @@ $("kemikPencere").onclick = (e) => { if (e.target === $("kemikPencere")) kemikPe
 document.addEventListener("keydown", (e) => {
   if (e.key === "Escape" && !$("kemikPencere").hidden) kemikPenceresiKapat();
 });
-$("kapsam").onchange = testiBaslat;
+$("kapsam").onchange = testeDevam;
 // Tema: seçim yapılmadıysa cihazın açık/koyu ayarı izlenir; düğme açık seçim yapar ve hatırlanır.
 const sistemKoyu = window.matchMedia("(prefers-color-scheme: dark)");
 function koyuMu() {
@@ -771,7 +820,7 @@ $("temaDugme").onclick = () => {
 $("yakinlastir").checked = ayarOku("yakinlastir") !== "hayir";
 $("yakinlastir").onchange = () => {
   ayarYaz("yakinlastir", $("yakinlastir").checked ? "evet" : "hayir");
-  if (simdiki) testCiz(cevaplandi);
+  if (mod === "test" && t && t.simdiki) testCiz(t.cevaplandi);
 };
 
 $("modIncele").onclick = () => modDegistir("incele");
